@@ -369,6 +369,7 @@ async function main() {
       regeneratedSequence += 1;
       const detailOutput = [...row.output];
       detailOutput[0] = regeneratedSequence;
+      detailOutput[4] = row.studentId;
       studentRows.push(detailOutput);
     }
     const lastExcelRow = studentRows.length + 2;
@@ -446,6 +447,12 @@ async function main() {
   studentSheet.getRange("A1").values = [[studentTitle]];
   studentSheet.getRange("A2:Q2").values = [OUTPUT_HEADERS];
   studentSheet.getRange(`A3:Q${studentGrandRow}`).values = studentRows;
+  // artifact-tool can coerce digit-only strings back to numbers during export.
+  // A text-returning formula plus an integer display format preserves the exact
+  // identifier and prevents long student IDs from rendering in scientific notation.
+  studentSheet.getRange(`E3:E${studentGrandRow}`).formulas = studentRows.map((row) => [
+    `="${excelString(cleanText(row[4]))}"`,
+  ]);
   for (const subtotalInfo of studentSubtotalRows) {
     studentSheet.getRange(`N${subtotalInfo.excelRow}:O${subtotalInfo.excelRow}`).formulas = [[
       `=SUBTOTAL(9,N${subtotalInfo.firstExcelRow}:N${subtotalInfo.lastExcelRow})`,
@@ -469,7 +476,7 @@ async function main() {
   studentSheet.getRange("A2:Q2").format = { font: { bold: true }, horizontalAlignment: "center", verticalAlignment: "center", wrapText: true };
   studentSheet.getRange("A2:Q2").format.rowHeightPx = 48;
   studentSheet.getRange(`A3:Q${studentGrandRow}`).format.rowHeightPx = 34;
-  studentSheet.getRange(`E3:E${studentGrandRow}`).setNumberFormat("@");
+  studentSheet.getRange(`E3:E${studentGrandRow}`).setNumberFormat("0");
   studentSheet.getRange(`A3:A${studentGrandRow}`).setNumberFormat("0");
   studentSheet.getRange(`K3:K${studentGrandRow}`).setNumberFormat("0.00");
   studentSheet.getRange(`L3:L${studentGrandRow}`).setNumberFormat("0.00");
@@ -550,14 +557,24 @@ async function main() {
   applyColumnWidths(collegeSheet, [70, 155, 145, 120, 100, 120, 155]);
   collegeSheet.freezePanes.freezeRows(2);
 
-  const formulaErrors = await workbook.inspect({
-    kind: "match",
-    searchTerm: "#REF!|#DIV/0!|#VALUE!|#NAME\\?|#N/A",
-    options: { useRegex: true, maxResults: 100 },
-    maxChars: 12000,
-  });
-  const errorLines = formulaErrors.ndjson.split(/\r?\n/).filter((line) => line.includes('"kind":"match"'));
-  if (errorLines.length) throw new Error(`生成结果存在公式错误: ${errorLines[0]}`);
+  // Read only known formula-bearing ranges. workbook.inspect currently emits a
+  // whole-workbook sidecar for large sheets even when a range is supplied.
+  const formulaErrorPattern = /#REF!|#DIV\/0!|#VALUE!|#NAME\?|#N\/A/;
+  const formulaErrorRanges = [
+    ["学生汇总表", `E3:E${studentGrandRow}`, studentSheet.getRange(`E3:E${studentGrandRow}`).values],
+    ["学生汇总表", `N3:O${studentGrandRow}`, studentSheet.getRange(`N3:O${studentGrandRow}`).values],
+    ["学院汇总表", `G3:G${schoolTotalExcelRow}`, collegeSheet.getRange(`G3:G${schoolTotalExcelRow}`).values],
+  ];
+  const formulaErrors = [];
+  for (const [sheetName, range, values] of formulaErrorRanges) {
+    for (let rowIndex = 0; rowIndex < values.length; rowIndex += 1) {
+      for (let columnIndex = 0; columnIndex < values[rowIndex].length; columnIndex += 1) {
+        const value = String(values[rowIndex][columnIndex] ?? "");
+        if (formulaErrorPattern.test(value)) formulaErrors.push({ sheetName, range, rowIndex, columnIndex, value });
+      }
+    }
+  }
+  if (formulaErrors.length) throw new Error(`生成结果存在公式错误: ${JSON.stringify(formulaErrors[0])}`);
 
   const sourceQuantity = round2(selectedRows.reduce((sum, row) => sum + row.quantity, 0));
   const sourceAmount = round2(selectedRows.reduce((sum, row) => sum + row.amount, 0));
@@ -611,22 +628,8 @@ async function main() {
   const collegeAmountTotal = round2([...groupMap.values()].reduce((sum, group) => sum + group.amount, 0));
   if (Math.abs(sourceAmount - collegeAmountTotal) > 0.005) throw new Error("学院汇总金额与原表金额不一致");
 
-  const studentTotalCheck = await workbook.inspect({
-    kind: "table",
-    sheetId: "学生汇总表",
-    range: `E${studentGrandRow}:O${studentGrandRow}`,
-    maxChars: 3000,
-    tableMaxRows: 2,
-    tableMaxCols: 12,
-  });
-  const collegeTotalCheck = await workbook.inspect({
-    kind: "table",
-    sheetId: "学院汇总表",
-    range: `A${schoolTotalExcelRow}:G${schoolTotalExcelRow}`,
-    maxChars: 3000,
-    tableMaxRows: 2,
-    tableMaxCols: 8,
-  });
+  const studentTotalCheck = studentSheet.getRange(`E${studentGrandRow}:O${studentGrandRow}`).values[0];
+  const collegeTotalCheck = collegeSheet.getRange(`A${schoolTotalExcelRow}:G${schoolTotalExcelRow}`).values[0];
 
   const audit = {
     input: inputPath,
@@ -652,9 +655,9 @@ async function main() {
       payerCountCellsUseCompatibleVerifiedValues: true,
       studentDetailSequenceRegeneratedAscending: regeneratedSequence === selectedRows.length,
       categoryOccurrenceExcessExplainedByCrossCategoryStudents: categoryOccurrenceExcess === explainedCrossCategoryExcess,
-      formulaErrors: 0,
-      studentTotalRow: studentTotalCheck.ndjson,
-      collegeTotalRow: collegeTotalCheck.ndjson,
+      formulaErrors: formulaErrors.length,
+      studentTotalRow: studentTotalCheck,
+      collegeTotalRow: collegeTotalCheck,
       categoryMappings: categoryMappingAudit,
       categoryGroups: categoryGroupAudit,
     },
@@ -695,7 +698,29 @@ async function main() {
     }
   }
 
-  console.log(JSON.stringify(audit, null, 2));
+  console.log(JSON.stringify({
+    input: audit.input,
+    output: audit.output,
+    classPrefix: audit.classPrefix,
+    grade: audit.grade,
+    sourceRows: audit.sourceRows,
+    students: audit.students,
+    textbookQuantity: audit.textbookQuantity,
+    totalAmount: audit.totalAmount,
+    collegeCount: audit.collegeCount,
+    classCount: audit.classCount,
+    categoryGroupCount: audit.categoryGroupCount,
+    checks: {
+      allBooksMapped: audit.checks.allBooksMapped,
+      studentIdentitiesConsistent: audit.checks.studentIdentitiesConsistent,
+      detailAmountEqualsCollegeAmount: audit.checks.detailAmountEqualsCollegeAmount,
+      everyCategoryGroupEqualsSourceDistinctStudentsAndAmount: audit.checks.everyCategoryGroupEqualsSourceDistinctStudentsAndAmount,
+      formulaErrors: audit.checks.formulaErrors,
+    },
+    warningCounts: Object.fromEntries(Object.entries(audit.warnings).map(([key, value]) => [key, value.length])),
+    auditPath: args.audit ? path.resolve(args.audit) : null,
+    previewDir: args["preview-dir"] ? path.resolve(args["preview-dir"]) : null,
+  }, null, 2));
 }
 
 main().catch((error) => {
