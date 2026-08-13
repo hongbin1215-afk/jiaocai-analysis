@@ -1,0 +1,4 @@
+interface:
+  display_name: "教材清单分析"
+  short_description: "从学校提供的教材原表自动生成学生及学院分类汇总工作簿"
+  default_prompt: "使用 $jiaocai-analysis 根据学校教材原表生成并核对学生汇总表和学院汇总表。"
