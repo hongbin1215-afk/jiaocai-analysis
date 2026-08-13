@@ -14,7 +14,7 @@ Use the bundled deterministic script instead of manually rebuilding the aggregat
 3. Determine the cohort:
    - If all nonblank `专业班级` values share one two-digit prefix, let the script infer the grade, such as `25` → `2025级`.
    - If more than one prefix exists, obtain the intended cohort and pass `--class-prefix`; use `--all-grades` only when the user explicitly wants every cohort.
-4. Load the bundled workspace dependencies. Create a conversation-specific writable working directory, place a `node_modules` junction there pointing to the loader-provided Node packages, and copy `scripts/jiaocai-analysis.mjs` into that directory. Run the copied script with the loader-provided Node executable.
+4. Load the bundled workspace dependencies. Create a conversation-specific writable working directory, place a `node_modules` junction there pointing to the loader-provided Node packages, and copy `scripts/jiaocai-analysis.mjs` into that directory. Run the copied script with the loader-provided Node executable. Start exactly one controlled process for an output path; if the command runner yields or times out while Node is still active, wait on that same PID instead of starting another process. Never let concurrent runs write the same workbook, audit, or preview directory.
 5. Save the final workbook under `outputs/<unique_thread_id>/`. Pass a preview directory so the script renders both output sheets for visual QA.
 6. Review the printed audit summary. Do not finalize if required columns are missing, a textbook is unmapped, the same student ID has conflicting identity/class data, formulas contain errors, or school totals fail reconciliation.
 7. Inspect the rendered student head/tail and the full or split college summary. Fix material clipping or layout defects, rerun, and then cite only the final workbook.
@@ -40,7 +40,7 @@ Optional arguments:
 ## Output contract
 
 - Create exactly two sheets named `学生汇总表` and `学院汇总表`.
-- Preserve source detail values except sequence numbers. After sorting by student ID, regenerate the first-column sequence as consecutive integers `1..N` across detail rows; leave subtotal and total rows blank in that column. Store student IDs as text.
+- Preserve source detail values except sequence numbers. After sorting by student ID, regenerate the first-column sequence as consecutive integers `1..N` across detail rows; leave subtotal and total rows blank in that column. Store student IDs as exact identifier text and verify long digit-only IDs display in full rather than scientific notation in both the workbook inspection and student-head preview.
 - Sort student IDs as identifier text ascending, matching Excel A→Z behavior; keep each student's source row order stable.
 - Put a subtotal row after each student and a final total row at the bottom.
 - Count `实际缴纳人数` as distinct student IDs within each `学院 × 专业班级 × 教材类别` group. A student who orders two or more books in the same category contributes exactly 1 person to that category.
